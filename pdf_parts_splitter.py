@@ -70,9 +70,9 @@ def classify_pages(text_results):
         },
         'cornets': {
             'patterns': [
-                r'solo\s*cornet', r'repiano', r'cornet\s*1', r'1st\s*cornet',
-                r'cornet\s*2', r'2nd\s*cornet', r'cornet\s*3', r'3rd\s*cornet',
-                r'principal\s*cornet', r'cornet'
+                r'soprano.*cornet', r'solo\s*cornet', r'repiano', 
+                r'cornet\s*1', r'1st\s*cornet', r'cornet\s*2', r'2nd\s*cornet', 
+                r'cornet\s*3', r'3rd\s*cornet', r'principal\s*cornet', r'cornet'
             ],
             'priority': 8
         },
@@ -101,7 +101,7 @@ def classify_pages(text_results):
         'tubas': {
             'patterns': [
                 r'tuba', r'bb\s*tuba', r'b♭\s*tuba', r'eb\s*tuba', r'e♭\s*tuba',
-                r'bass\s*tuba', r'string\s*bass', r'double\s*bass'
+                r'bass\s*tuba', r'string\s*bass', r'double\s*bass', r'bass'
             ],
             'priority': 4
         },
@@ -139,7 +139,13 @@ def classify_pages(text_results):
                         }
         
         page_classifications[page_num] = best_match
-        print(f"Page {page_num}: {best_match['section']} (confidence: {best_match['confidence']})")
+        
+        # Add red X for unknown pages
+        if best_match['section'] == 'unknown':
+            print(f"Page {page_num}: ❌ {best_match['section']} (confidence: {best_match['confidence']})")
+        else:
+            print(f"Page {page_num}: {best_match['section']} (confidence: {best_match['confidence']})")
+            
         if best_match['section'] != 'unknown':
             print(f"  Matched: {best_match.get('matches', [])} with pattern '{best_match.get('matched_pattern', '')}'")
     
@@ -155,7 +161,7 @@ def determine_section_ranges(page_classifications):
         if classification['section'] != 'unknown':
             section_pages[classification['section']].append(page_num)
     
-    # Sort pages for each section
+    # Sort pages for each section by page number
     for section in section_pages:
         section_pages[section].sort()
     
@@ -177,14 +183,17 @@ def determine_section_ranges(page_classifications):
                 if pages[i] == end + 1:  # Continuous
                     end = pages[i]
                 else:  # Gap found, start new range
-                    ranges.append(range(start - 1, end))  # Convert to 0-based for pypdf
+                    ranges.append(range(start - 1, end))
                     start = pages[i]
                     end = pages[i]
             
-            ranges.append(range(start - 1, end))  # Add final range
+            # Add final range
+            ranges.append(range(start - 1, end))
             section_ranges[section] = ranges
             
+            # Debug output
             print(f"{section.upper()}: pages {pages} -> ranges {[f'{r.start+1}-{r.stop}' for r in ranges]}")
+            
         else:
             section_ranges[section] = []
             print(f"{section.upper()}: No pages detected")
@@ -198,28 +207,34 @@ def new_pdf_from_ranges(input_pdf_name, output_pdf_name, page_ranges):
         return False
     
     try:
-        pdf_file_object = open(input_pdf_name, 'rb')
-        pdf_reader = pypdf.PdfReader(pdf_file_object)
-        pdf_writer = pypdf.PdfWriter()
-        
-        total_pages = 0
-        for page_range in page_ranges:
-            for page_idx in page_range:
-                if 0 <= page_idx < len(pdf_reader.pages):
-                    page_obj = pdf_reader.pages[page_idx]
-                    pdf_writer.add_page(page_obj)
-                    total_pages += 1
-        
-        if total_pages > 0:
-            with open(output_pdf_name, 'wb') as new_file:
-                pdf_writer.write(new_file)
-            print(f"  Created: {output_pdf_name} ({total_pages} pages)")
-        else:
-            print(f"  Skipping {output_pdf_name} - no valid pages")
-            return False
-        
-        pdf_file_object.close()
-        return True
+        with open(input_pdf_name, 'rb') as pdf_file_object:
+            pdf_reader = pypdf.PdfReader(pdf_file_object)
+            pdf_writer = pypdf.PdfWriter()
+            
+            total_pages = 0
+            added_pages = set()  # Track pages to prevent duplicates
+            
+            for page_range in page_ranges:
+                for page_idx in page_range:
+                    if 0 <= page_idx < len(pdf_reader.pages) and page_idx not in added_pages:
+                        page_obj = pdf_reader.pages[page_idx]
+                        
+                        # Remove problematic annotations to prevent pypdf bugs
+                        if "/Annots" in page_obj:
+                            del page_obj["/Annots"]
+                        
+                        pdf_writer.add_page(page_obj)
+                        added_pages.add(page_idx)
+                        total_pages += 1
+            
+            if total_pages > 0:
+                with open(output_pdf_name, 'wb') as new_file:
+                    pdf_writer.write(new_file)
+                print(f"  Created: {output_pdf_name} ({total_pages} pages)")
+                return True
+            else:
+                print(f"  Skipping {output_pdf_name} - no valid pages")
+                return False
         
     except Exception as e:
         print(f"  Error creating {output_pdf_name}: {e}")
@@ -292,6 +307,15 @@ def main():
     # Step 2: Classify pages
     print(f"\nStep 2: Classifying pages by instrument...")
     page_classifications = classify_pages(text_results)
+    
+    # Check for unknown pages
+    unknown_pages = [page_num for page_num, classification in page_classifications.items() 
+                    if classification['section'] == 'unknown']
+    
+    if unknown_pages:
+        print(f"\n❌ ERROR: Found {len(unknown_pages)} unknown pages: {unknown_pages}")
+        print("Some pages could not be classified. Try increasing --top-percent (e.g., --top-percent 0.15)")
+        sys.exit(1)
     
     # Step 3: Determine section ranges
     section_ranges = determine_section_ranges(page_classifications)
